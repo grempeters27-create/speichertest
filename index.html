@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemeinsame Spielstände</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #121417;
+      color: #eef1f4;
+      max-width: 560px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.75rem;
+      margin: 1rem 0;
+    }
+    label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; }
+    input {
+      padding: 0.55rem;
+      border-radius: 6px;
+      border: 1px solid #39414a;
+      background: #1d2228;
+      color: #fff;
+    }
+    button {
+      padding: 0.6rem 1rem;
+      border-radius: 6px;
+      border: 0;
+      background: #3b82f6;
+      color: #fff;
+      cursor: pointer;
+      margin-right: 0.4rem;
+    }
+    button.secondary { background: #333b45; }
+    .status { margin-top: 0.75rem; font-size: 0.9rem; color: #9fb3c8; }
+    pre {
+      background: #181c21;
+      padding: 0.9rem;
+      border-radius: 8px;
+      overflow: auto;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>Spielstände</h1>
+  <p>Aktiver Nutzer: <strong id="nutzerAnzeige">–</strong></p>
+
+  <div class="row">
+    <label>Zahl 1 <input id="z1" type="number" step="any" placeholder="optional" /></label>
+    <label>Zahl 2 <input id="z2" type="number" step="any" placeholder="optional" /></label>
+    <label>Zahl 3 <input id="z3" type="number" step="any" placeholder="optional" /></label>
+  </div>
+
+  <button id="btnSpeichern" type="button">Jetzt speichern</button>
+  <button id="btnNeuLaden" class="secondary" type="button">Neu laden</button>
+  <button id="btnNutzer" class="secondary" type="button">Nutzer wechseln</button>
+  <div class="status" id="status">Bereit.</div>
+
+  <h2>Alle Nutzer (Cloud)</h2>
+  <pre id="uebersicht">Lade...</pre>
+
+  <script>
+    const DB_BASE = "https://spielstaende-app-default-rtdb.europe-west1.firebasedatabase.app";
+
+    const felder = [
+      document.getElementById("z1"),
+      document.getElementById("z2"),
+      document.getElementById("z3")
+    ];
+    const statusEl = document.getElementById("status");
+    const uebersichtEl = document.getElementById("uebersicht");
+    const nutzerAnzeige = document.getElementById("nutzerAnzeige");
+
+    let nutzer = "";
+    let saveTimer = null;
+
+    function bereinigeName(roh) {
+      return (roh || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "_") || "gast";
+    }
+
+    function leseZahlenAusFormular() {
+      return felder.map((el) => {
+        if (el.value === "") return null;
+        const n = Number(el.value);
+        return Number.isFinite(n) ? n : null;
+      });
+    }
+
+    function schreibeZahlenInsFormular(zahlen) {
+      felder.forEach((el, i) => {
+        const v = Array.isArray(zahlen) ? zahlen[i] : null;
+        el.value = v === null || v === undefined ? "" : String(v);
+      });
+    }
+
+    function localKey(name) {
+      return `spielstand_${name}`;
+    }
+
+    async function ladeVonCloud() {
+      const res = await fetch(`${DB_BASE}/nutzer.json`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const alle = (await res.json()) || {};
+      uebersichtEl.textContent = JSON.stringify(alle, null, 2);
+
+      const eigener = alle[nutzer];
+      if (eigener && Array.isArray(eigener.zahlen)) {
+        schreibeZahlenInsFormular(eigener.zahlen);
+        localStorage.setItem(localKey(nutzer), JSON.stringify(eigener));
+      } else {
+        const lokal = localStorage.getItem(localKey(nutzer));
+        if (lokal) {
+          const parsed = JSON.parse(lokal);
+          schreibeZahlenInsFormular(parsed.zahlen);
+        } else {
+          schreibeZahlenInsFormular([null, null, null]);
+        }
+      }
+    }
+
+    async function speichereInCloud() {
+      const payload = {
+        name: nutzer,
+        zahlen: leseZahlenAusFormular(),
+        aktualisiertAm: new Date().toISOString()
+      };
+      localStorage.setItem(localKey(nutzer), JSON.stringify(payload));
+      statusEl.textContent = "Speichere...";
+
+      try {
+        const res = await fetch(`${DB_BASE}/nutzer/${encodeURIComponent(nutzer)}.json`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        statusEl.textContent = `Gespeichert (${new Date().toLocaleTimeString("de-DE")}).`;
+        await ladeVonCloud();
+      } catch (err) {
+        statusEl.textContent = `Offline/Fehler, lokal gesichert (${err.message}).`;
+      }
+    }
+
+    function planeAutoSpeichern() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(speichereInCloud, 600);
+    }
+
+    async function starteMitNutzer(vorgabe) {
+      const eingabe = prompt("Wie heißt du?", vorgabe || "");
+      nutzer = bereinigeName(eingabe || vorgabe || "gast");
+      localStorage.setItem("letzter_nutzer", nutzer);
+      nutzerAnzeige.textContent = nutzer;
+      statusEl.textContent = "Lade Daten...";
+      try {
+        await ladeVonCloud();
+        statusEl.textContent = "Geladen.";
+      } catch (err) {
+        statusEl.textContent = `Laden fehlgeschlagen (${err.message}).`;
+      }
+    }
+
+    felder.forEach((el) => el.addEventListener("input", planeAutoSpeichern));
+    document.getElementById("btnSpeichern").addEventListener("click", speichereInCloud);
+    document.getElementById("btnNeuLaden").addEventListener("click", async () => {
+      statusEl.textContent = "Lade neu...";
+      try {
+        await ladeVonCloud();
+        statusEl.textContent = "Aktualisiert.";
+      } catch (err) {
+        statusEl.textContent = `Fehler beim Laden (${err.message}).`;
+      }
+    });
+    document.getElementById("btnNutzer").addEventListener("click", () => starteMitNutzer(nutzer));
+
+    starteMitNutzer(localStorage.getItem("letzter_nutzer") || "");
+  </script>
+</body>
+</html>
